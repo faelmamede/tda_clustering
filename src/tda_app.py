@@ -29,8 +29,6 @@ class TopologicalDataAnalysisApplication:
     def plot_points(self, points, axes, show_grid=False):
         if self.DATASET_DIMENSION == '2D':
             points = np.array(points)
-            axes.set_xlim(0, 1)
-            axes.set_ylim(0, 1)
             axes.scatter(points[:,0], points[:,1], color='black', s=0.5)
             axes.set_xlabel('X')
             axes.set_ylabel('Y')
@@ -246,7 +244,7 @@ class TopologicalDataAnalysisApplication:
         self.plot_points_and_persistence_diagram(borders_to_plot, persistence, self.axes_tda_border, True, self.x_lim, self.y_lim)
         self.plot_borders_canvas.draw()
 
-        ax_custom_cluster, ax_dbscan_cluster = self.axes_cluster_compare
+        ax_custom_cluster, ax_dbscan_cluster = self.axes_cluster_dbscan_compare
         ax_custom_cluster.clear()
         ax_dbscan_cluster.clear()
         
@@ -264,8 +262,8 @@ class TopologicalDataAnalysisApplication:
             pts_cluster = self.dataset[cluster_labels == cl]
             dbscan_cluster[cl] = pts_cluster
 
-        self.plot_clusters(topological_cluster=topological_clusters, dbscan_cluster=dbscan_cluster, axes=self.axes_cluster_compare)
-        self.plot_cluster_compare_canvas.draw()
+        self.plot_clusters(topological_cluster=topological_clusters, dbscan_cluster=dbscan_cluster, axes=self.axes_cluster_dbscan_compare)
+        self.plot_cluster_dbscan_compare_canvas.draw()
 
     def change_dataset_dimension(self, event):
         self.DATASET_DIMENSION = self.var_dataset_dimension.get()  
@@ -291,7 +289,7 @@ class TopologicalDataAnalysisApplication:
 
         self.reload_dataset_canvas()
         self.reload_borders_canvas()
-        self.reload_cluster_compare_canvas()
+        self.reload_cluster_compare_dbscan_canvas()
 
     def set_control_frame(self):
         self.control_frame = ttk.Frame(self.content_frame, padding="10")
@@ -460,35 +458,35 @@ class TopologicalDataAnalysisApplication:
         self.plot_borders_toolbar = NavigationToolbar2Tk(self.plot_borders_canvas, self.plot_border_frame)  
         self.plot_borders_toolbar.update()
 
-    def set_cluster_compare_frame(self):
-        self.plot_cluster_compare_frame = ttk.Frame(self.content_frame)  
-        self.plot_cluster_compare_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)  
+    def set_cluster_compare_dbscan_frame(self):
+        self.plot_cluster_compare_dbscan_frame = ttk.Frame(self.content_frame)  
+        self.plot_cluster_compare_dbscan_frame.pack(side=tk.TOP, fill=tk.BOTH, expand=True)  
          
-        self.reload_cluster_compare_canvas()
+        self.reload_cluster_compare_dbscan_canvas()
 
-    def reload_cluster_compare_canvas(self):  
-        if hasattr(self, 'plot_cluster_compare_canvas'):  
-            self.plot_cluster_compare_canvas.get_tk_widget().destroy()  
+    def reload_cluster_compare_dbscan_canvas(self):  
+        if hasattr(self, 'plot_cluster_dbscan_compare_canvas'):  
+            self.plot_cluster_dbscan_compare_canvas.get_tk_widget().destroy()  
 
-        if hasattr(self, 'plot_cluster_compare_toolbar'):  
-            self.plot_cluster_compare_toolbar.destroy() 
+        if hasattr(self, 'plot_cluster_compare_dbscan_toolbar'):  
+            self.plot_cluster_compare_dbscan_toolbar.destroy() 
     
         fig = Figure(figsize=(10, 4), dpi=100)  
     
         if self.DATASET_DIMENSION == '2D':  
-            self.axes_cluster_compare = fig.subplots(1, 2)  
+            self.axes_cluster_dbscan_compare = fig.subplots(1, 2)  
         else:  
             gs = gridspec.GridSpec(1, 2, height_ratios=[1])  
-            self.axes_cluster_compare = (  
+            self.axes_cluster_dbscan_compare = (  
                 fig.add_subplot(gs[0, 0], projection='3d'),  
                 fig.add_subplot(gs[0, 1], projection='3d') 
             )  
     
-        self.plot_cluster_compare_canvas = FigureCanvasTkAgg(fig, master=self.plot_cluster_compare_frame)  
-        self.plot_cluster_compare_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        self.plot_cluster_dbscan_compare_canvas = FigureCanvasTkAgg(fig, master=self.plot_cluster_compare_dbscan_frame)  
+        self.plot_cluster_dbscan_compare_canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
-        self.plot_cluster_compare_toolbar = NavigationToolbar2Tk(self.plot_cluster_compare_canvas, self.plot_cluster_compare_frame)  
-        self.plot_cluster_compare_toolbar.update()
+        self.plot_cluster_compare_dbscan_toolbar = NavigationToolbar2Tk(self.plot_cluster_dbscan_compare_canvas, self.plot_cluster_compare_dbscan_frame)  
+        self.plot_cluster_compare_dbscan_toolbar.update()
 
     def __init__(self, root):
         self.root = root
@@ -530,7 +528,7 @@ class TopologicalDataAnalysisApplication:
         self.set_control_frame()
         self.set_dataset_frame()
         self.set_border_frame()
-        self.set_cluster_compare_frame()
+        self.set_cluster_compare_dbscan_frame()
         
         self.handle_dataset_generation()
         self.handle_find_borders()
