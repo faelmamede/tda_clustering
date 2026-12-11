@@ -144,16 +144,14 @@ class TopologicalDataAnalysisApplication:
         self.MAX_EDGE_LENGTH = float(self.var_max_edge_length.get())
         self.SPARSE = float(self.var_sparse.get())
         self.SELECTED_CLUSTER = self.var_selected_cluster.get()
-        self.MORSE_FILTER = float(self.var_morse_filter.get())
-        self.SEARCH_RADIUS = float(self.var_search_radius.get())
+        self.FAT = float(self.var_fat.get())
 
         print(f"DATASET DIMENSION: {self.DATASET_DIMENSION} | GRAPH: {self.GRAPH_TYPE}")
         print(f"N_RAMDOM_SAMPLES: {self.N_RAMDOM_SAMPLES}")
 
         print(f"GRID_SIZE: {self.GRID_SIZE}")
         print(f"SELECTED_CLUSTER: {self.SELECTED_CLUSTER}")
-        print(f"MORSE_FILTER: {self.MORSE_FILTER}")
-        print(f"SEARCH_RADIUS: {self.SEARCH_RADIUS}")
+        print(f"FAT (lambda): {self.FAT}")
 
         print(f"MAX_EDGE_LENGTH: {self.MAX_EDGE_LENGTH}")
         print(f"SPARSE: {self.SPARSE}")
@@ -199,8 +197,7 @@ class TopologicalDataAnalysisApplication:
         borderDetect = BorderDetect(
             data=self.dataset,
             grid_size=self.GRID_SIZE,
-            morse_filter=self.MORSE_FILTER,
-            search_radius=self.SEARCH_RADIUS,
+            fat=self.FAT,
             is3D=True if self.DATASET_DIMENSION == '3D' else False
         )
   
@@ -270,22 +267,19 @@ class TopologicalDataAnalysisApplication:
   
         if self.DATASET_DIMENSION == '2D':  
             self.GRID_SIZE = 101  
-            self.MORSE_FILTER = 0.1
-            self.SEARCH_RADIUS = 5
+            self.FAT = 1
             
             self.graph_type_box.config(values=my_constants.DATASET_2D_LIST)  
             self.var_graph_type.set(my_constants.DATASET_2D_LIST[0])  
         else:  
             self.GRID_SIZE = 41 
-            self.MORSE_FILTER = 0.2
-            self.SEARCH_RADIUS = 10
+            self.FAT = 1
             
             self.graph_type_box.config(values=my_constants.DATASET_3D_LIST)  
             self.var_graph_type.set(my_constants.DATASET_3D_LIST[0])
         
         self.var_grid_size.set(str(self.GRID_SIZE))
-        self.var_morse_filter.set(str(self.MORSE_FILTER))
-        self.var_search_radius.set(str(self.SEARCH_RADIUS))
+        self.var_fat.set(str(self.FAT))
 
         self.reload_dataset_canvas()
         self.reload_borders_canvas()
@@ -347,21 +341,12 @@ class TopologicalDataAnalysisApplication:
 
         ttk.Separator(borders_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
-        # MORSE FILTER
-        self.morse_filter_label = ttk.Label(borders_frame, text="MORSE FILTER:")
-        self.morse_filter_label.pack(side=tk.LEFT, **self.PAD)
-        self.var_morse_filter = tk.StringVar(value=my_constants.DEFAULT_MORSE_FILTER)
-        self.morse_filter_entry = ttk.Entry(borders_frame, textvariable=self.var_morse_filter, width=6)
-        self.morse_filter_entry.pack(side=tk.LEFT, **self.PAD)
-
-        ttk.Separator(borders_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
-
-        # SEARCH RADIUS
-        self.search_radius_label = ttk.Label(borders_frame, text="SEARCH RADIUS:")
-        self.search_radius_label.pack(side=tk.LEFT, **self.PAD)
-        self.var_search_radius = tk.StringVar(value=my_constants.DEFAULT_SEARCH_RADIUS)
-        self.search_radius_entry = ttk.Entry(borders_frame, textvariable=self.var_search_radius, width=6)
-        self.search_radius_entry.pack(side=tk.LEFT, **self.PAD)
+        # FAT (λ): gordura da busca adaptativa -> R(c) = sqrt(morse(c)) + FAT / GRID_SIZE
+        self.fat_label = ttk.Label(borders_frame, text="FAT (λ):")
+        self.fat_label.pack(side=tk.LEFT, **self.PAD)
+        self.var_fat = tk.StringVar(value=my_constants.DEFAULT_FAT)
+        self.fat_entry = ttk.Entry(borders_frame, textvariable=self.var_fat, width=6)
+        self.fat_entry.pack(side=tk.LEFT, **self.PAD)
 
         ttk.Separator(borders_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
