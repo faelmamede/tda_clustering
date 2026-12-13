@@ -5,16 +5,10 @@ from scipy.spatial import KDTree
 from pre_processing import PreProcessing
 
 class IncoerentCellsCalculator:
-    # Margem (em células) somada ao corte automático: cobre a incoerência
-    # causada pela própria discretização logo ao lado das células ocupadas.
-    DISCRETIZATION_MARGIN = 1.0
-    # Quantil usado para medir o maior "buraco" típico entre células ocupadas
-    # vizinhas (ignora os 1% mais extremos, ex.: pontos isolados).
-    GAP_QUANTILE = 0.99
-
-    def __init__(self, data, grid_size, is3D=False):
+    def __init__(self, data, grid_size, incoherent_cells_filter, is3D=False):
         self.data = data
         self.grid_size = grid_size
+        self.incoherent_cells_filter = incoherent_cells_filter
         self.is3D = is3D
         self.preProcessing = PreProcessing(is3D)
     
@@ -174,39 +168,9 @@ class IncoerentCellsCalculator:
 
             return cf
 
-    def _min_distance_auto(self, data_grid):
-        """
-        Distância mínima (espaço normalizado) que uma célula incoerente precisa
-        ter do conjunto de dados para ser considerada — substitui o antigo
-        parâmetro morse_filter.
-
-        Células logo ao lado dos dados são quase sempre incoerentes por causa
-        da discretização (cada vizinha "enxerga" um centro ocupado diferente),
-        e células no vão entre duas amostras consecutivas de uma mesma curva
-        são buracos falsos, criados pela amostragem. Ambas ficam a uma
-        distância de no máximo:
-
-            gap / 2 + margem
-
-        onde gap é o espaçamento típico entre células ocupadas vizinhas
-        (quantil GAP_QUANTILE da distância ao vizinho ocupado mais próximo).
-        """
-        m = self.grid_size
-        if len(data_grid) < 2:
-            return self.DISCRETIZATION_MARGIN / m
-
-        gaps = KDTree(data_grid).query(data_grid, k=2)[0][:, 1]   # normalizado
-        gap = np.quantile(gaps, self.GAP_QUANTILE)
-        r_min = gap / 2 + self.DISCRETIZATION_MARGIN / m
-
-        print(f"Corte automático: gap = {gap * m:.2f} células -> "
-              f"r_min = {r_min * m:.2f} células")
-        return r_min
-
-    def _find_incoherence(self, cf, morse, grid_size, r_min):
+    def _find_incoherence(self, cf, morse, grid_size):
         m = grid_size
-        # morse guarda a distância AO QUADRADO: compara com r_min²
-        r = r_min ** 2
+        r = self.incoherent_cells_filter / (2 * m)
 
         # sl estendido para incluir a 2ª moldura (antes era slice(1, m-2))
         sl = slice(1, m - 1)
@@ -261,8 +225,7 @@ class IncoerentCellsCalculator:
             Dx, Dy = self._gradient(morse, self.grid_size)
             coherence_field = self._gradient_coherence(Dx=Dx, Dy=Dy, grid_size=self.grid_size)
 
-        r_min = self._min_distance_auto(data_grid)
-        incoherence_cells, morse_values = self._find_incoherence(coherence_field, morse, self.grid_size, r_min)
+        incoherence_cells, morse_values = self._find_incoherence(coherence_field, morse, self.grid_size)
 
         # Sem filtragem adicional: com o gradiente corrigido (np.gradient com
         # diferenças unilaterais), as células da 2ª moldura têm coerência válida

@@ -144,14 +144,16 @@ class TopologicalDataAnalysisApplication:
         self.MAX_EDGE_LENGTH = float(self.var_max_edge_length.get())
         self.SPARSE = float(self.var_sparse.get())
         self.SELECTED_CLUSTER = self.var_selected_cluster.get()
-        self.FAT = float(self.var_fat.get())
+        self.INCOHERENT_CELLS_FILTER = float(self.var_incoherent_cells_filter.get())
+        self.SEARCH_MARGIN = float(self.var_search_margin.get())
 
         print(f"DATASET DIMENSION: {self.DATASET_DIMENSION} | GRAPH: {self.GRAPH_TYPE}")
         print(f"N_RAMDOM_SAMPLES: {self.N_RAMDOM_SAMPLES}")
 
         print(f"GRID_SIZE: {self.GRID_SIZE}")
         print(f"SELECTED_CLUSTER: {self.SELECTED_CLUSTER}")
-        print(f"FAT (lambda): {self.FAT}")
+        print(f"INCOHERENT_CELLS_FILTER: {self.INCOHERENT_CELLS_FILTER}")
+        print(f"SEARCH_MARGIN (lambda): {self.SEARCH_MARGIN}")
 
         print(f"MAX_EDGE_LENGTH: {self.MAX_EDGE_LENGTH}")
         print(f"SPARSE: {self.SPARSE}")
@@ -197,7 +199,8 @@ class TopologicalDataAnalysisApplication:
         borderDetect = BorderDetect(
             data=self.dataset,
             grid_size=self.GRID_SIZE,
-            fat=self.FAT,
+            incoherent_cells_filter=self.INCOHERENT_CELLS_FILTER,
+            search_margin=self.SEARCH_MARGIN,
             is3D=True if self.DATASET_DIMENSION == '3D' else False
         )
   
@@ -267,19 +270,22 @@ class TopologicalDataAnalysisApplication:
   
         if self.DATASET_DIMENSION == '2D':  
             self.GRID_SIZE = 101  
-            self.FAT = 1
+            self.INCOHERENT_CELLS_FILTER = 0.1
+            self.SEARCH_MARGIN = 1
             
             self.graph_type_box.config(values=my_constants.DATASET_2D_LIST)  
             self.var_graph_type.set(my_constants.DATASET_2D_LIST[0])  
         else:  
             self.GRID_SIZE = 41 
-            self.FAT = 1
+            self.INCOHERENT_CELLS_FILTER = 0.2
+            self.SEARCH_MARGIN = 1
             
             self.graph_type_box.config(values=my_constants.DATASET_3D_LIST)  
             self.var_graph_type.set(my_constants.DATASET_3D_LIST[0])
         
         self.var_grid_size.set(str(self.GRID_SIZE))
-        self.var_fat.set(str(self.FAT))
+        self.var_incoherent_cells_filter.set(str(self.INCOHERENT_CELLS_FILTER))
+        self.var_search_margin.set(str(self.SEARCH_MARGIN))
 
         self.reload_dataset_canvas()
         self.reload_borders_canvas()
@@ -341,12 +347,21 @@ class TopologicalDataAnalysisApplication:
 
         ttk.Separator(borders_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 
-        # FAT (λ): gordura da busca adaptativa -> R(c) = sqrt(morse(c)) + FAT / GRID_SIZE
-        self.fat_label = ttk.Label(borders_frame, text="FAT (λ):")
-        self.fat_label.pack(side=tk.LEFT, **self.PAD)
-        self.var_fat = tk.StringVar(value=my_constants.DEFAULT_FAT)
-        self.fat_entry = ttk.Entry(borders_frame, textvariable=self.var_fat, width=6)
-        self.fat_entry.pack(side=tk.LEFT, **self.PAD)
+        # INCOHERENT CELLS FILTER: distância mínima aos dados para uma célula incoerente ser considerada
+        self.incoherent_cells_filter_label = ttk.Label(borders_frame, text="INCOHERENT CELLS FILTER:")
+        self.incoherent_cells_filter_label.pack(side=tk.LEFT, **self.PAD)
+        self.var_incoherent_cells_filter = tk.StringVar(value=my_constants.DEFAULT_INCOHERENT_CELLS_FILTER)
+        self.incoherent_cells_filter_entry = ttk.Entry(borders_frame, textvariable=self.var_incoherent_cells_filter, width=6)
+        self.incoherent_cells_filter_entry.pack(side=tk.LEFT, **self.PAD)
+
+        ttk.Separator(borders_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
+
+        # SEARCH MARGIN (λ): margem extra somada ao raio adaptativo -> R(c) = sqrt(morse(c)) + λ / GRID_SIZE
+        self.search_margin_label = ttk.Label(borders_frame, text="SEARCH MARGIN (λ):")
+        self.search_margin_label.pack(side=tk.LEFT, **self.PAD)
+        self.var_search_margin = tk.StringVar(value=my_constants.DEFAULT_SEARCH_MARGIN)
+        self.search_margin_entry = ttk.Entry(borders_frame, textvariable=self.var_search_margin, width=6)
+        self.search_margin_entry.pack(side=tk.LEFT, **self.PAD)
 
         ttk.Separator(borders_frame, orient=tk.VERTICAL).pack(side=tk.LEFT, fill=tk.Y, padx=8, pady=2)
 

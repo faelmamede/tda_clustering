@@ -25,19 +25,20 @@ class BorderDetect:
         S_j = U_{c ∈ I_j} A_δ(c)
     """
 
-    def __init__(self, data, grid_size, fat, is3D=False):
+    def __init__(self, data, grid_size, incoherent_cells_filter, search_margin, is3D=False):
         """
         data         : pontos do dataset (normalizados em [0, 1])
         grid_size    : resolução da grade (m)
+        incoherent_cells_filter : filtro das células incoerentes (distância mínima aos dados)
         fat          : λ (adimensional). δ = fat / grid_size
         is3D         : bool
         """
         self.data = np.asarray(data, dtype=float)
         self.grid_size = grid_size
         self.is3D = is3D
-        self.fat = fat
+        self.search_margin = search_margin
         self.incoerentCellsCalculator = IncoerentCellsCalculator(
-            data=self.data, grid_size=grid_size, is3D=is3D
+            data=self.data, grid_size=grid_size, incoherent_cells_filter=incoherent_cells_filter, is3D=is3D
         )
         self.clusterCalculator = ClusterCalculator()
 
@@ -64,7 +65,7 @@ class BorderDetect:
         cluster_labels, eps_opt, knn_dists = self.clusterCalculator.cluster(incoherence_cells, k=5)
 
         # Raio adaptativo por célula
-        delta = self.fat / self.grid_size     # δ = λ Δ
+        delta = self.search_margin / self.grid_size     # δ = λ Δ
         r_c = np.sqrt(morse_values)           # r(c) = sqrt(f_D(c))
         R_c = r_c + delta                     # R(c) = r(c) + δ
 
@@ -73,7 +74,7 @@ class BorderDetect:
 
         unique_clusters = sorted([l for l in set(cluster_labels) if l >= 0])
         print(f"Valid clusters: {unique_clusters}")
-        print(f"Adaptive search: δ = {self.fat} / {self.grid_size} = {delta:.5f}")
+        print(f"Adaptive search: δ = {self.search_margin} / {self.grid_size} = {delta:.5f}")
 
         borders = {}
 
