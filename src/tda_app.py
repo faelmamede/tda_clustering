@@ -1,3 +1,5 @@
+import threading
+import ttkbootstrap as tb
 import matplotlib.pyplot as plt
 import matplotlib.gridspec as gridspec
 
@@ -158,33 +160,46 @@ class TopologicalDataAnalysisApplication:
         print(f"MAX_EDGE_LENGTH: {self.MAX_EDGE_LENGTH}")
         print(f"SPARSE: {self.SPARSE}")
     
-    def handle_dataset_generation(self):
+    def handle_dataset_generation(self, on_done=None):
         print("\n#################################################")
         print("\nGENERATING NEW DATASET... \n")
 
-        # Limpar gráfico anterior
         ax_pts, ax_pd = self.axes_dataset
         ax_pts.clear()
         ax_pd.clear()
 
         self.get_params_from_ui_fields()
 
-        datasetGenerator2D = DatasetGenerator2D(N_POINTS_RANDOM_SAMPLE=self.N_RAMDOM_SAMPLES)
-        datasetGenerator3D = DatasetGenerator3D(N_POINTS_RANDOM_SAMPLE=self.N_RAMDOM_SAMPLES)
+        # Captura os parâmetros necessários para a thread (evita race condition)
+        dimension   = self.DATASET_DIMENSION
+        graph_type  = self.GRAPH_TYPE
+        n_samples   = self.N_RAMDOM_SAMPLES
 
-        if self.DATASET_DIMENSION == '2D':
-            self.dataset = datasetGenerator2D.generate_dataset(self.GRAPH_TYPE)
-        else:
-            self.dataset = datasetGenerator3D.generate_dataset(self.GRAPH_TYPE)
+        self._start_loading("Generating dataset...")
 
-        self.plot_points(self.dataset, ax_pts)
+        def _work():
+            gen2d = DatasetGenerator2D(N_POINTS_RANDOM_SAMPLE=n_samples)
+            gen3d = DatasetGenerator3D(N_POINTS_RANDOM_SAMPLE=n_samples)
+            dataset = gen2d.generate_dataset(graph_type) if dimension == '2D' else gen3d.generate_dataset(graph_type)
+            persistence, _, _ = TDACalculator(dataset).apply()
+            return dataset, persistence
 
-        tdaCalculator = TDACalculator(self.dataset)
-        persistence, _, _ = tdaCalculator.apply()
-        
-        self.x_lim, self.y_lim = self.plot_persistence_diagram(persistence, ax_pd)
+        def _done(result, error):
+            self._stop_loading()
+            if error:
+                messagebox.showerror("Error", f"Error generating dataset:\n{error}")
+                return
+            dataset, persistence = result
+            self.dataset = dataset
+            self.plot_points(dataset, ax_pts)
+            self.x_lim, self.y_lim = self.plot_persistence_diagram(persistence, ax_pd)
+            self.plot_dataset_canvas.draw()
 
-        self.plot_dataset_canvas.draw()
+            # Encadeia a próxima etapa (ex.: análise de borda na inicialização)
+            if callable(on_done):
+                on_done()
+
+        self._run_threaded(_work, _done)
     
     def handle_find_borders(self):
         print("\n#################################################")
@@ -196,74 +211,103 @@ class TopologicalDataAnalysisApplication:
 
         self.get_params_from_ui_fields()
 
-        borderDetect = BorderDetect(
-            data=self.dataset,
-            grid_size=self.GRID_SIZE,
-            incoherent_cells_filter=self.INCOHERENT_CELLS_FILTER,
-            search_margin=self.SEARCH_MARGIN,
-            is3D=True if self.DATASET_DIMENSION == '3D' else False
-        )
-  
-        topological_borders = borderDetect.get_borders()
-
-        if len(topological_borders) == 0:
-            messagebox.showerror("No border was found", "No border was found! Change the parameters and try again!")
+        if getattr(self, 'dataset', None) is None:
+            messagebox.showwarning("No dataset", "Generate a dataset before running the border analysis.")
             return
-        
-        self.var_found_clusters.set(f"N Clusters: {len(topological_borders)}")
 
-        borders_to_plot = []
+        # Captura parâmetros e dataset antes de entrar na thread
+        dataset             = self.dataset
+        grid_size           = self.GRID_SIZE
+        inc_filter          = self.INCOHERENT_CELLS_FILTER
+        search_margin       = self.SEARCH_MARGIN
+        is3D                = self.DATASET_DIMENSION == '3D'
+        selected_cluster    = self.SELECTED_CLUSTER
 
-        if self.SELECTED_CLUSTER == '0..n':
-            for id in range(len(topological_borders)):
-                pts_data = topological_borders[int(id)]['pts_data']
-                pts_inc = topological_borders[int(id)]['pts_inc']
+        self._start_loading("Finding topological borders...")
 
-                self.plot_inc_pts(pts_inc, ax_pts)
-                borders_to_plot.extend(pts_data)
+        def _work():
+            topological_borders = BorderDetect(
+                data=dataset,
+                grid_size=grid_size,
+                incoherent_cells_filter=inc_filter,
+                search_margin=search_margin,
+                is3D=is3D
+            ).get_borders()
 
-        else:
-            ids = self.SELECTED_CLUSTER.split(',')
+            cluster_labels, _, _ = ClusterCalculator().cluster(pts=dataset)
+
+            out = {'borders': topological_borders, 'labels': cluster_labels,
+                   'error': None, 'warnings': [], 'to_plot': [], 'inc': [], 'persistence': None}
+
+            if len(topological_borders) == 0:
+                out['error'] = ("No border was found",
+                                "No border was found! Change the parameters and try again!")
+                return out
+
+            if selected_cluster == '0..n':
+                ids = list(range(len(topological_borders)))
+            else:
+                ids = [int(i) for i in selected_cluster.split(',')]
+
             for id in ids:
-                if int(id) >= len(topological_borders):
-                    messagebox.showerror("Invalid cluster", f"The {id} cluster do not exist.")
-                    return
+                if id >= len(topological_borders):
+                    out['error'] = ("Invalid cluster", f"The {id} cluster do not exist.")
+                    return out
+                pts_data = topological_borders[id]['pts_data']
+                pts_inc  = topological_borders[id]['pts_inc']
+                if selected_cluster != '0..n' and len(pts_data) == 0:
+                    out['warnings'].append(("Invalid cluster",
+                                            f"The {id} cluster {id} only has low-coherence cells."))
+                out['inc'].append(pts_inc)
+                out['to_plot'].extend(pts_data)
 
-                pts_data = topological_borders[int(id)]['pts_data']
-                pts_inc = topological_borders[int(id)]['pts_inc']
+            print("\nTOPOLOGICAL CLUSTERS SELECTED, PREPARE TO RUN TDA...\n")
+            out['persistence'], _, _ = TDACalculator(out['to_plot']).apply()
+            return out
 
-                if len(pts_data) == 0:
-                    messagebox.showerror("Invalid cluster", f"The {id} cluster {id} only has low-coherence cells.")
+        def _done(result, error):
+            self._stop_loading()
+            if error:
+                messagebox.showerror("Error", f"Error finding borders:\n{error}")
+                return
 
+            topological_borders = result['borders']
+            cluster_labels      = result['labels']
+
+            if len(topological_borders) > 0:
+                self.var_found_clusters.set(f"N Clusters: {len(topological_borders)}")
+
+            if result['error']:
+                messagebox.showerror(*result['error'])
+                return
+
+            for w in result['warnings']:
+                messagebox.showerror(*w)
+
+            for pts_inc in result['inc']:
                 self.plot_inc_pts(pts_inc, ax_pts)
-                borders_to_plot.extend(pts_data)
-        
-        print("\nTOPOLOGICAL CLUSTERS SELECTED, PREPARE TO RUN TDA...\n")
-        tdaCalculator = TDACalculator(borders_to_plot)
-        persistence, _, _ = tdaCalculator.apply()
-        self.plot_points_and_persistence_diagram(borders_to_plot, persistence, self.axes_tda_border, True, self.x_lim, self.y_lim)
-        self.plot_borders_canvas.draw()
 
-        ax_custom_cluster, ax_dbscan_cluster = self.axes_cluster_dbscan_compare
-        ax_custom_cluster.clear()
-        ax_dbscan_cluster.clear()
-        
-        topological_clusters = {}
-        for id in range(len(topological_borders)):
-            topological_clusters[id] = topological_borders[int(id)]['pts_data']
-        
-        dbscan_cluster = {}
-        clusterCalculator = ClusterCalculator()
-        cluster_labels, _, _ = clusterCalculator.cluster(pts=self.dataset)
-        
-        unique_dbscan_clusters = sorted([l for l in set(cluster_labels) if l >= 0])
+            borders_to_plot = result['to_plot']
+            self.plot_points_and_persistence_diagram(
+                borders_to_plot, result['persistence'], self.axes_tda_border, True, self.x_lim, self.y_lim)
+            self.plot_borders_canvas.draw()
 
-        for cl in unique_dbscan_clusters:
-            pts_cluster = self.dataset[cluster_labels == cl]
-            dbscan_cluster[cl] = pts_cluster
+            ax_custom_cluster, ax_dbscan_cluster = self.axes_cluster_dbscan_compare
+            ax_custom_cluster.clear()
+            ax_dbscan_cluster.clear()
 
-        self.plot_clusters(topological_cluster=topological_clusters, dbscan_cluster=dbscan_cluster, axes=self.axes_cluster_dbscan_compare)
-        self.plot_cluster_dbscan_compare_canvas.draw()
+            topological_clusters = {id: topological_borders[id]['pts_data']
+                                    for id in range(len(topological_borders))}
+
+            unique_dbscan = sorted([l for l in set(cluster_labels) if l >= 0])
+            dbscan_cluster = {cl: dataset[cluster_labels == cl] for cl in unique_dbscan}
+
+            self.plot_clusters(topological_cluster=topological_clusters,
+                               dbscan_cluster=dbscan_cluster,
+                               axes=self.axes_cluster_dbscan_compare)
+            self.plot_cluster_dbscan_compare_canvas.draw()
+
+        self._run_threaded(_work, _done)
 
     def change_dataset_dimension(self, event):
         self.DATASET_DIMENSION = self.var_dataset_dimension.get()  
@@ -322,8 +366,9 @@ class TopologicalDataAnalysisApplication:
         self.var_n_ramdom_samples = tk.StringVar(value=my_constants.DAFAULT_N_POINTS_RANDOM_SAMPLE)
         ttk.Entry(dataset_frame, textvariable=self.var_n_ramdom_samples, width=8).pack(side=tk.LEFT, **self.PAD)
 
-        ttk.Button(dataset_frame, text="Generate Dataset", command=self.handle_dataset_generation,
-                width=16).pack(side=tk.RIGHT, padx=8, pady=4)
+        self._btn_generate = ttk.Button(dataset_frame, text="Generate Dataset",
+                                         command=self.handle_dataset_generation, width=16)
+        self._btn_generate.pack(side=tk.RIGHT, padx=8, pady=4)
 
         ###################################################
         # ROW 1: BORDERS PARAMS
@@ -388,8 +433,61 @@ class TopologicalDataAnalysisApplication:
         self.var_sparse = tk.StringVar(value=my_constants.DEFAULT_SPARSE)
         ttk.Entry(tda_frame, textvariable=self.var_sparse, width=6).pack(side=tk.LEFT, **self.PAD)
 
-        ttk.Button(tda_frame, text="Border Analysis", command=self.handle_find_borders,
-                width=16).pack(side=tk.RIGHT, padx=8, pady=4)
+        self._btn_borders = ttk.Button(tda_frame, text="Border Analysis",
+                                        command=self.handle_find_borders, width=16)
+        self._btn_borders.pack(side=tk.RIGHT, padx=8, pady=4)
+
+        # --- LOADING BAR (oculta por padrão) ---
+        self._loading_frame = ttk.Frame(self.control_frame)
+        self._loading_bar = tb.Progressbar(
+            self._loading_frame, mode='indeterminate', bootstyle='info', length=300)
+        self._loading_bar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 8))
+        self._loading_status = ttk.Label(self._loading_frame, text="", foreground="gray")
+        self._loading_status.pack(side=tk.LEFT)
+        # não empacota agora; _start_loading() faz o pack quando necessário
+
+    def _start_loading(self, message):
+        """Desativa botões e exibe a barra de progresso indeterminada."""
+        self._btn_generate.config(state='disabled')
+        self._btn_borders.config(state='disabled')
+        self._loading_status.config(text=message)
+        self._loading_frame.pack(side=tk.TOP, fill=tk.X, padx=5, pady=(0, 4))
+        self._loading_bar.start(12)
+        self.root.update_idletasks()
+
+    def _stop_loading(self):
+        """Para a barra de progresso e reativa os botões."""
+        self._loading_bar.stop()
+        self._loading_frame.pack_forget()
+        self._btn_generate.config(state='normal')
+        self._btn_borders.config(state='normal')
+
+    def _run_threaded(self, work_fn, done_fn):
+        """
+        Executa work_fn em thread de fundo, para não congelar a interface.
+        A thread NÃO toca no Tkinter (não é thread-safe): ela apenas guarda o
+        resultado. O main thread verifica periodicamente (root.after) se a
+        thread terminou e então chama done_fn(result, error).
+        """
+        box = {}
+
+        def _body():
+            try:
+                box['result'] = work_fn()
+            except Exception as exc:
+                import traceback; traceback.print_exc()
+                box['error'] = exc
+
+        thread = threading.Thread(target=_body, daemon=True)
+        thread.start()
+
+        def _poll():
+            if thread.is_alive():
+                self.root.after(100, _poll)
+            else:
+                done_fn(box.get('result'), box.get('error'))
+
+        self.root.after(100, _poll)
 
     def set_dataset_frame(self):
         self.plot_dataset_frame = ttk.Frame(self.content_frame)  
@@ -494,6 +592,9 @@ class TopologicalDataAnalysisApplication:
         self.root.state("zoomed")
 
         self.DATASET_DIMENSION = my_constants.DEFAULT_DATASET_DIMENSION
+        self.dataset = None
+        self.x_lim = None
+        self.y_lim = None
         
         container = tk.Frame(root)
         container.pack(fill=tk.BOTH, expand=True)
@@ -530,5 +631,5 @@ class TopologicalDataAnalysisApplication:
         self.set_border_frame()
         self.set_cluster_compare_dbscan_frame()
         
-        self.handle_dataset_generation()
-        self.handle_find_borders()
+        # Na inicialização, a análise de borda só começa quando o dataset terminar de ser gerado
+        self.handle_dataset_generation(on_done=self.handle_find_borders)
