@@ -71,8 +71,9 @@ class TopologicalDataAnalysisApplication:
         for i, group in sorted(enumerate(groups), key=lambda item: item[1]['kind'] == 'hole'):
             hole = group['kind'] == 'hole'
             color = ('black' if borders else plt.cm.hsv(i / len(groups))) if hole else 'gray'
-            name = 'borda de buraco' if hole else 'NA'
+            name = f'border_{i}' if hole else 'NA'
             if borders:
+                name = 'border' if hole else 'NA'
                 axis.scatter(*group['pts_inc'].T, color='blue' if hole else 'gray', s=0.3)
             axis.scatter(*group['pts_data'].T, color=color, s=0.5,
                          label=name if name not in seen else '_nolegend_')
@@ -351,9 +352,9 @@ class TopologicalDataAnalysisApplication:
 
             count = len(topological_borders)
             holes, missing = result['n_holes'], result['n_NA']
-            hole_text = '1 buraco' if holes == 1 else f'{holes} buracos'
+            hole_text = '1 border' if holes == 1 else f'{holes} borders'
             sep_text = '1 NA' if missing == 1 else f'{missing} NA'
-            self.var_found_clusters.set(f"Grupos: {count} ({hole_text}, {sep_text})")
+            self.var_found_clusters.set(f"Clusters: {count} ({hole_text}, {sep_text})")
             cut = filter_to_death_cut(inc_filter, grid_size, 3 if is3D else 2)
             if revision == self._cut_revision and self.persistence is not None:
                 self._show_cut_warning(holes, inc_filter, cut, missing)
@@ -571,10 +572,10 @@ class TopologicalDataAnalysisApplication:
     def _show_cut_warning(self, count, inc_filter, cut, n_NA):
         above, _ = self._h1_counts(cut)
         if count == above:
-            text = f"Buracos encontrados ({count}) = H1 acima da linha ({above}). Linha consistente."
+            text = f"Bordas encontradas ({count}) = H1 acima da linha ({above}). Linha consistente."
             color = "#198754"
         else:
-            groups = "1 buraco encontrado" if count == 1 else f"{count} buracos encontrados"
+            groups = "1 borda encontrada" if count == 1 else f"{count} bordas encontradas"
             action = ("alta demais — desça o filtro" if count < above
                       else "baixa demais — suba o filtro")
             text = f"Atenção: {groups}, mas {above} H1 acima da linha. A linha está {action}."
@@ -582,10 +583,9 @@ class TopologicalDataAnalysisApplication:
         self.cut_warning_label.configure(foreground=color)
         text += f" Filtro: {inc_filter:g} | Altura: {cut:.4f}"
         if n_NA == 1:
-            text += " | 1 cluster é NA/esqueleto (sem buraco correspondente) e não entra na comparação."
+            text += " | 1 cluster é NA e não entra na comparação."
         elif n_NA:
-            text += (f" | {n_NA} clusters são NA/esqueleto "
-                     "(sem buraco correspondente) e não entram na comparação.")
+            text += (f" | {n_NA} clusters são NA/esqueleto e não entram na comparação.")
         self.var_cut_warning.set(text)
 
     def _draw_cut_lines(self, cut):
@@ -619,12 +619,10 @@ class TopologicalDataAnalysisApplication:
         r = inc_filter / (2.0 * m)
         cut = filter_to_death_cut(inc_filter, m, dim)
         info = (f"Filtro {inc_filter:g} → raio r = {r:.4f} ({inc_filter / 2:g} células) | "
-                f"corte estimado no diagrama: death ≈ {cut:.4f}")
+                f"corte no diagrama: death ≈ {cut:.4f}")
         if self.persistence is not None:
             above, total = self._h1_counts(cut)
             info += f" | H1 acima do corte: {above} de {total}"
-            if self.var_show_cut_line.get():
-                info += "   (clique no diagrama de persistência do dataset para definir o corte)"
         self.var_filter_info.set(info)
         self._draw_cut_lines(cut if self.persistence is not None else None)
 
