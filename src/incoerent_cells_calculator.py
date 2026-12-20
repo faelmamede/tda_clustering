@@ -5,7 +5,11 @@ from scipy.spatial import KDTree
 from pre_processing import PreProcessing
 
 class IncoerentCellsCalculator:
-    def __init__(self, data, grid_size, incoherent_cells_filter, is3D=False):
+    """O campo morse guarda a distância AO QUADRADO ao centro ocupado mais próximo.
+    Comparar com o quadrado do raio mantém as unidades consistentes em 2D e 3D.
+    """
+    def __init__(self, data, grid_size, incoherent_cells_filter, is3D=False, coherence_threshold=0.9):
+        self.coherence_threshold = coherence_threshold
         self.data = data
         self.grid_size = grid_size
         self.incoherent_cells_filter = incoherent_cells_filter
@@ -125,7 +129,7 @@ class IncoerentCellsCalculator:
 
             coh = np.sqrt(mx**2 + my**2 + mz**2)
 
-            # Moldura externa: coerência não calculada -> NaN (NaN <= 0.9 é False,
+            # Moldura externa: coerência não calculada -> NaN (NaN <= self.coherence_threshold é False,
             # então essas células nunca entram na máscara de incoerência).
             cf = np.full((m, m, m), np.nan)
             # Gradiente nulo no estêncil (pontos críticos do campo de Morse:
@@ -170,13 +174,14 @@ class IncoerentCellsCalculator:
 
     def _find_incoherence(self, cf, morse, grid_size):
         m = grid_size
+        # Raio em unidades normalizadas, medido em meias células de grade.
         r = self.incoherent_cells_filter / (2 * m)
 
         # sl estendido para incluir a 2ª moldura (antes era slice(1, m-2))
         sl = slice(1, m - 1)
 
         if self.is3D:
-            mask = (cf[sl, sl, sl] <= 0.9) & (morse[sl, sl, sl] > r)
+            mask = (cf[sl, sl, sl] <= self.coherence_threshold) & (morse[sl, sl, sl] > r * r)
 
             ii, jj, kk = np.where(mask)
 
@@ -196,7 +201,7 @@ class IncoerentCellsCalculator:
                 return np.empty((0, 3)), np.empty((0,))
 
         else:
-            mask = (cf[sl, sl] <= 0.9) & (morse[sl, sl] > r)
+            mask = (cf[sl, sl] <= self.coherence_threshold) & (morse[sl, sl] > r * r)
 
             ii, jj = np.where(mask)
 

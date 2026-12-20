@@ -25,7 +25,7 @@ class BorderDetect:
         S_j = U_{c ∈ I_j} A_δ(c)
     """
 
-    def __init__(self, data, grid_size, incoherent_cells_filter, search_margin, is3D=False):
+    def __init__(self, data, grid_size, incoherent_cells_filter, search_margin, is3D=False, coherence_threshold=0.9):
         """
         data         : pontos do dataset (normalizados em [0, 1])
         grid_size    : resolução da grade (m)
@@ -38,7 +38,8 @@ class BorderDetect:
         self.is3D = is3D
         self.search_margin = search_margin
         self.incoerentCellsCalculator = IncoerentCellsCalculator(
-            data=self.data, grid_size=grid_size, incoherent_cells_filter=incoherent_cells_filter, is3D=is3D
+            data=self.data, grid_size=grid_size, incoherent_cells_filter=incoherent_cells_filter, is3D=is3D,
+            coherence_threshold=coherence_threshold
         )
         self.clusterCalculator = ClusterCalculator()
 
@@ -61,8 +62,14 @@ class BorderDetect:
         return self.data[idx]
 
     def _find_borders_adaptive(self, incoherence_cells, morse_values, data_grid):
-        print("\nClustering low-coherence cells...")
+        if len(incoherence_cells) == 0:
+            return {}
+        print("\nAgrupando células de baixa coerência...")
         cluster_labels, eps_opt, knn_dists = self.clusterCalculator.cluster(incoherence_cells, k=5)
+
+        # Com amostra insuficiente, os zeros da guarda não representam um grupo.
+        if not knn_dists.size or not np.any(cluster_labels >= 0):
+            return {}
 
         # Raio adaptativo por célula
         delta = self.search_margin / self.grid_size     # δ = λ Δ
@@ -73,8 +80,8 @@ class BorderDetect:
         tree_data = KDTree(self.data)         # pontos originais (para o TDA)
 
         unique_clusters = sorted([l for l in set(cluster_labels) if l >= 0])
-        print(f"Valid clusters: {unique_clusters}")
-        print(f"Adaptive search: δ = {self.search_margin} / {self.grid_size} = {delta:.5f}")
+        print(f"Grupos válidos: {unique_clusters}")
+        print(f"Busca adaptativa: δ = {self.search_margin} / {self.grid_size} = {delta:.5f}")
 
         borders = {}
 
@@ -98,9 +105,9 @@ class BorderDetect:
             # Pontos originais contidos nessas células
             pts_data = self._grid_cells_to_data_points(pts_grid, tree_data)
 
-            print(f"\n  Cluster {cl}: {pts_inc.shape[0]} low-coherence cells | "
-                  f"{pts_grid.shape[0]} grid cells | {pts_data.shape[0]} pts | "
-                  f"r(c) in [{r_c[mask_cl].min():.4f}, {r_c[mask_cl].max():.4f}]")
+            print(f"\n  Cluster {cl}: {pts_inc.shape[0]} células de baixa coerência | "
+                  f"{pts_grid.shape[0]} células da grade | {pts_data.shape[0]} pts | "
+                  f"r(c) em [{r_c[mask_cl].min():.4f}, {r_c[mask_cl].max():.4f}]")
 
             borders[cl] = {
                 'pts_data': pts_data,   # pontos originais (usados no TDA e nos plots)
@@ -113,4 +120,5 @@ class BorderDetect:
 
     def get_borders(self):
         incoherence_cells, data_grid, morse_values = self.incoerentCellsCalculator.calculate()
+        self.n_incoherent = len(incoherence_cells)
         return self._find_borders_adaptive(incoherence_cells, morse_values, data_grid)
