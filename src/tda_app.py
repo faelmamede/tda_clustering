@@ -400,14 +400,14 @@ class TopologicalDataAnalysisApplication:
         self.persistence = None  # o diagrama anterior não vale para a nova dimensão
   
         if self.DATASET_DIMENSION == '2D':  
-            self.GRID_SIZE = 101  
+            self.GRID_SIZE = 100  
             self.INCOHERENT_CELLS_FILTER = 4.49   # mesmo raio do antigo 0.1 (r ~ 0.0222)
             self.SEARCH_MARGIN = 1
             
             self.graph_type_box.config(values=my_constants.DATASET_2D_LIST)  
             self.var_graph_type.set(my_constants.DATASET_2D_LIST[0])  
         else:  
-            self.GRID_SIZE = 41 
+            self.GRID_SIZE = 40 
             self.INCOHERENT_CELLS_FILTER = 4.05   # mesmo raio do antigo 0.2 (r ~ 0.0494)
             self.SEARCH_MARGIN = 1
             

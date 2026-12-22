@@ -11,9 +11,15 @@ class ClusterCalculator:
         distances, _ = nbrs.kneighbors(points)
         knn_dists = np.sort(distances[:, k-1])[::-1]
 
-        # Detecta cotovelo: maior diferença de segunda derivada
+        # Detecta cotovelo: maior diferença de segunda derivada.
+        # Num degrau (patamar -> queda -> patamar) as duas diferenças de segunda
+        # ordem têm o mesmo módulo: a negativa marca o início da queda e a
+        # positiva o fim. O cotovelo é o valor após a queda (pico positivo).
         d2 = np.diff(np.diff(knn_dists))
-        elbow_idx = np.argmax(np.abs(d2)) + 1
+        abs_d2 = np.abs(d2)
+        candidates = np.flatnonzero(abs_d2 >= abs_d2.max() * (1 - 1e-9))
+        positive = candidates[d2[candidates] > 0]
+        elbow_idx = (positive[0] if len(positive) else candidates[0]) + 1
         eps_opt = knn_dists[elbow_idx]
         return eps_opt, knn_dists
 
