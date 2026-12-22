@@ -78,7 +78,10 @@ class TopologicalDataAnalysisApplication:
             name = f'border_{i}' if hole else 'NA'
             if borders:
                 name = 'border' if hole else 'NA'
-                axis.scatter(*group['pts_inc'].T, color='blue' if hole else 'gray', s=0.3)
+                inc_name = 'low-coherence' if hole else '_nolegend_'
+                axis.scatter(*group['pts_inc'].T, color='blue' if hole else 'gray', s=0.3,
+                             label=inc_name if inc_name not in seen else '_nolegend_')
+                seen.add(inc_name)
             axis.scatter(*group['pts_data'].T, color=color, s=0.5,
                          label=name if name not in seen else '_nolegend_')
             seen.add(name)
