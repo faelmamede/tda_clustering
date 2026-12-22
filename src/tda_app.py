@@ -24,30 +24,34 @@ import my_constants
 # Ponte entre o INCOHERENT_CELLS_FILTER e o diagrama de persistência
 #
 # Raio efetivo do filtro (unidades normalizadas, as mesmas do diagrama):
-#     r = filtro / (2m)          -> filtro = 2k elimina células a até k células dos dados
+#     r = filtro / (2m)          -> filtro/2 é o raio em células de grade
 #
-# Um buraco cujo ponto mais profundo está a distância rho dos dados só mantém
-# células incoerentes se r < rho - eps, com eps = sqrt(D)/(2m) (discretização).
+# Um buraco cujo ponto mais profundo está a distância rho dos dados:
+#   - mantém o ponto mais profundo se r < rho - 2*eps  (retenção garantida)
+#   - não mantém nenhuma célula se r >= rho + eps
+# com eps = sqrt(d)/(2m) (d = dimensão ambiente, erro de discretização).
 # Para um buraco aproximadamente redondo, rho ~ kappa * death, com
-# kappa = sqrt(D / (2(D+1))) (1/sqrt(3) em 2D). Logo a linha de corte estimada é
+# kappa = sqrt((k+1) / (2(k+2))) (k = dimensão da homologia; para H1, kappa = 1/sqrt(3)
+# em 2D e em 3D). Logo o limite superior de retenção é
 #     death_corte = (r + eps) / kappa
-# H1 com death abaixo dessa linha tendem a ser descartadas pelo filtro.
+# H1 com death acima dessa linha são garantidamente retidas; abaixo de
+# (r - eps)/kappa são garantidamente descartadas; entre as duas há uma zona de transição.
 # É uma ESTIMATIVA: forma do buraco (elipse), SPARSE e cobertura dos pontos
 # deslocam o corte real, por isso convém deixar folga abaixo da classe de interesse.
 # ---------------------------------------------------------------------------
-def _kappa(dim):
-    return np.sqrt(dim / (2.0 * (dim + 1)))
+def _kappa(homology_dim=1):
+    return np.sqrt((homology_dim + 1) / (2.0 * (homology_dim + 2)))
 
 
-def filter_to_death_cut(inc_filter, m, dim):
+def filter_to_death_cut(inc_filter, m, dim, homology_dim=1):
     r = inc_filter / (2.0 * m)
     eps = np.sqrt(dim) / (2.0 * m)
-    return (r + eps) / _kappa(dim)
+    return (r + eps) / _kappa(homology_dim)
 
 
-def death_cut_to_filter(death, m, dim):
+def death_cut_to_filter(death, m, dim, homology_dim=1):
     eps = np.sqrt(dim) / (2.0 * m)
-    r = max(_kappa(dim) * death - eps, 0.0)
+    r = max(_kappa(homology_dim) * death - eps, 0.0)
     return 2.0 * m * r
 
 
