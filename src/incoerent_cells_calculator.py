@@ -42,9 +42,9 @@ class IncoerentCellsCalculator:
         """
         Calcula o gradiente do campo de Morse em todos os pontos da grade.
 
-        Pontos interiores: diferença central (igual ao método anterior).
-        Molduras (bordas): diferença unilateral (forward/backward) de 2ª ordem,
-        via np.gradient — garante que NENHUM ponto fica com gradiente zero fictício.
+        Pontos interiores (G_m^(1)): diferença central, via np.gradient.
+        Os valores nas bordas (diferença unilateral do np.gradient) não são
+        usados, pois a coerência é calculada apenas em G_m^(2).
         O espaçamento da grade normalizada [0,1] é h = 1/m.
         """
         m = grid_size
@@ -67,26 +67,23 @@ class IncoerentCellsCalculator:
         """
         Calcula a coerência do gradiente.
 
-        Com _gradient baseado em np.gradient, TODOS os índices possuem
-        gradiente válido (diferença unilateral nas bordas). Portanto agora é
-        possível calcular a coerência também na SEGUNDA MOLDURA (índices 1 e m-2),
-        que antes era incorreta (vizinho zero) ou estava excluída.
-
-        Região calculada: índices 1 .. m-2  (2ª moldura até a penúltima)
-        Região excluída : índices 0 e m-1  (moldura mais externa — sem vizinhos fora)
+        A coerência é calculada apenas em G_m^(2) (índices 0-based 2 .. m-3),
+        onde todos os vizinhos da vizinhança de von Neumann têm gradiente por
+        diferença central (G_m^(1), índices 1 .. m-2). As duas molduras mais
+        externas de cada lado não são calculadas.
 
         Valores do campo retornado (mesmo formato em 2D e 3D, tamanho m):
             [0, 1] -> coerência calculada
             0.0    -> estêncil com gradiente nulo (ponto crítico) -> incoerente
-            NaN    -> não calculado (moldura externa)
+            NaN    -> não calculado (fora de G_m^(2))
         """
         m = grid_size
         eps0 = 1e-12
 
-        # Slices atualizados: agora incluem a 2ª moldura em ambos os lados
-        sl       = slice(1, m - 1)   # 1 .. m-2  (antes era 1 .. m-3)
-        sl_plus  = slice(2, m)       # 2 .. m-1
-        sl_minus = slice(0, m - 2)   # 0 .. m-3
+        # G_m^(2): índices 0-based 2 .. m-3 (remove duas molduras de cada lado)
+        sl       = slice(2, m - 2)   # 2 .. m-3
+        sl_plus  = slice(3, m - 1)   # 3 .. m-2
+        sl_minus = slice(1, m - 3)   # 1 .. m-4
 
         if self.is3D:
             gx = np.stack([
@@ -177,21 +174,21 @@ class IncoerentCellsCalculator:
         # Raio em unidades normalizadas, medido em meias células de grade.
         r = self.incoherent_cells_filter / (2 * m)
 
-        # sl estendido para incluir a 2ª moldura (antes era slice(1, m-2))
-        sl = slice(1, m - 1)
+        # G_m^(2): índices 0-based 2 .. m-3 (remove duas molduras de cada lado)
+        sl = slice(2, m - 2)
 
         if self.is3D:
             mask = (cf[sl, sl, sl] <= self.coherence_threshold) & (morse[sl, sl, sl] > r * r)
 
             ii, jj, kk = np.where(mask)
 
-            ii += 1
-            jj += 1
-            kk += 1
+            ii += 2
+            jj += 2
+            kk += 2
 
-            cx = (2 * jj - 1) / (2 * m)
-            cy = (2 * (m - ii) + 1) / (2 * m)
-            cz = (2 * (m - kk) + 1) / (2 * m)
+            cx = (2 * jj + 1) / (2 * m)
+            cy = (2 * (m - ii) - 1) / (2 * m)
+            cz = (2 * (m - kk) - 1) / (2 * m)
 
             morse_values = morse[ii, jj, kk]
 
@@ -205,11 +202,11 @@ class IncoerentCellsCalculator:
 
             ii, jj = np.where(mask)
 
-            ii += 1
-            jj += 1
+            ii += 2
+            jj += 2
 
-            cx = (2 * jj - 1) / (2 * m)
-            cy = (2 * (m - ii) + 1) / (2 * m)
+            cx = (2 * jj + 1) / (2 * m)
+            cy = (2 * (m - ii) - 1) / (2 * m)
 
             morse_values = morse[ii, jj]
 
@@ -232,7 +229,6 @@ class IncoerentCellsCalculator:
 
         incoherence_cells, morse_values = self._find_incoherence(coherence_field, morse, self.grid_size)
 
-        # Sem filtragem adicional: com o gradiente corrigido (np.gradient com
-        # diferenças unilaterais), as células da 2ª moldura têm coerência válida
-        # e não devem ser descartadas (o antigo _remove_frame foi removido).
+        # A coerência é calculada em G_m^(2), usando apenas gradientes por
+        # diferença central (G_m^(1)); as duas molduras externas são descartadas.
         return incoherence_cells, data_grid, morse_values
