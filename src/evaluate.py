@@ -2,8 +2,8 @@
 Avaliação quantitativa do pipeline de localização de geradores (TDA).
 
 Executa os experimentos do artigo em múltiplas sementes aleatórias e reporta:
-  - métricas por feature: clusters encontrados, holes/NA e features casadas;
-  - métricas por ponto: precisão, recall e IoU contra o ground truth sintético;
+  - métricas por gerador (Tabela 1): localização, erro de death e birth, precisão, recall,
+    IoU, fração de pontos recuperados e features H1 extras no subconjunto;
   - métricas de agrupamento: ARI/NMI do método proposto e do DBSCAN (Exp1);
   - sensibilidade a tau, m e lambda (--sensitivity);
   - tempo de execução em função de N (--runtime).
@@ -23,6 +23,7 @@ import random
 import time
 
 import numpy as np
+from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
@@ -43,14 +44,20 @@ MATCH_TOL = 0.10
 
 # Configuração dos experimentos do artigo (Seção 4)
 EXPERIMENTS = {
-    'exp1': {'label': 'Two circles', 'dim': 2, 'n_points': 5000, 'm': 100, 'tau': 4.49, 'lam': 2.5, 'n_targets': 2},
-    'exp2': {'label': 'Three circular voids', 'dim': 2, 'n_points': 5000, 'm': 100, 'tau': 6.32, 'lam': 5.0, 'n_targets': 3},
-    'exp3': {'label': 'Sierpinski triangle', 'dim': 2, 'n_points': 5000, 'm': 100, 'tau': 4.47, 'lam': 5.0, 'n_targets': 4},
-    'exp4': {'label': 'Torus (3D)', 'dim': 3, 'n_points': 5000, 'm': 40, 'tau': 4.00, 'lam': 3.0, 'n_targets': 1},
+    'exp1': {'label': 'Two circles', 'dim': 2, 'n_points': 5000, 'm': 100, 'tau': 4.49, 'lam': 2.5},
+    'exp2': {'label': 'Three circular voids', 'dim': 2, 'n_points': 5000, 'm': 100, 'tau': 6.32, 'lam': 5.0},
+    'exp3': {'label': 'Sierpinski triangle', 'dim': 2, 'n_points': 5000, 'm': 100, 'tau': 4.47, 'lam': 5.0},
+    'exp4': {'label': 'Torus (3D)', 'dim': 3, 'n_points': 5000, 'm': 40, 'tau': 4.00, 'lam': 3.0},
 }
 
 # Vazios circulares do Exp2: (cx, cy, raio)
 VOIDS = [(0.3, 0.3, 0.10), (0.7, 0.4, 0.08), (0.5, 0.7, 0.12)]
+
+# Círculos do Exp1: (cx, cy, raio), com o centro deslocado pela média do ruído U[0, 0.02)
+CIRCLES = [(0.26, 0.26, 0.05), (0.41, 0.26, 0.10)]
+
+# Toro do Exp4: centro, raio maior e raio menor
+TORUS_CENTER, TORUS_R, TORUS_r = (0.5, 0.5, 0.5), 0.22, 0.08
 
 
 @contextlib.contextmanager
@@ -90,19 +97,74 @@ def ground_truth_labels(exp_key, pts):
     return None
 
 
-def ground_truth_sets(exp_key, pts, params):
-    """Conjuntos de pontos que geram cada feature (Exp1: círculos; Exp2: anéis)."""
+def sierpinski_holes(levels=3):
+    """Buracos triangulares do Sierpinski normalizado, como listas de vértices por nível."""
+    triangles = [np.array([[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]])]
+    holes = []
+    for _ in range(levels):
+        holes.append([(t + np.roll(t, -1, axis=0)) / 2 for t in triangles])
+        triangles = [(t + v) / 2 for t in triangles for v in t]
+    return holes
+
+
+def in_triangle(pts, tri):
+    """Máscara dos pontos no interior do triângulo."""
+    nxt = np.roll(tri, -1, axis=0)
+    side = np.stack([(b[0] - a[0]) * (pts[:, 1] - a[1]) - (b[1] - a[1]) * (pts[:, 0] - a[0])
+                     for a, b in zip(tri, nxt)])
+    return np.all(side > 0, axis=0) | np.all(side < 0, axis=0)
+
+
+def triangle_boundary_distance(pts, tri):
+    """Distância euclidiana de cada ponto à fronteira do triângulo."""
+    dists = []
+    for a, b in zip(tri, np.roll(tri, -1, axis=0)):
+        t = np.clip((pts - a) @ (b - a) / np.dot(b - a, b - a), 0.0, 1.0)
+        dists.append(np.linalg.norm(pts - (a + t[:, None] * (b - a)), axis=1))
+    return np.min(dists, axis=0)
+
+
+def ground_truth_generators(exp_key, pts, features):
+    """
+    Geradores verdadeiros, na ordem decrescente de death do diagrama original.
+
+    Cada gerador tem um nome (geradores do mesmo nível compartilham o nome), o teste
+    'inside' da região vazia e os índices 'gt' dos pontos que a delimitam. Quando o
+    gerador é uma faixa ao redor do buraco, sua largura é o birth da feature no
+    diagrama original, que não depende dos parâmetros do método (tau, m, lambda).
+    """
+    def radial(q, cx, cy):
+        return np.hypot(q[:, 0] - cx, q[:, 1] - cy)
+
+    gens = []
     if exp_key == 'exp1':
-        n = len(pts) // 2
-        return [np.arange(0, n), np.arange(n, len(pts))]
-    if exp_key == 'exp2':
-        band = params['lam'] / params['m']
-        sets = []
-        for cx, cy, r in VOIDS:
-            dist = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
-            sets.append(np.where((dist >= r) & (dist <= r + band))[0])
-        return sets
-    return None
+        half = len(pts) // 2
+        for i, name, idx in ((1, 'Large circle', np.arange(half, len(pts))),
+                             (0, 'Small circle', np.arange(half))):
+            cx, cy, r = CIRCLES[i]
+            gens.append({'name': name, 'gt': idx,
+                         'inside': lambda q, cx=cx, cy=cy, r=r: radial(q, cx, cy) < r})
+    elif exp_key == 'exp2':
+        for rank, (cx, cy, r) in enumerate(sorted(VOIDS, key=lambda v: -v[2])):
+            gens.append({'name': f'Void r={r:.2f}',
+                         'gt': np.flatnonzero(radial(pts, cx, cy) - r <= features[rank][0]),
+                         'inside': lambda q, cx=cx, cy=cy, r=r: radial(q, cx, cy) < r})
+    elif exp_key == 'exp3':
+        for level, holes in enumerate(sierpinski_holes(), start=1):
+            width = np.mean([b for b, _ in features[len(gens):len(gens) + len(holes)]])
+            for tri in holes:
+                gens.append({'name': f'Level {level}',
+                             'gt': np.flatnonzero(triangle_boundary_distance(pts, tri) <= width),
+                             'inside': lambda q, tri=tri: in_triangle(q, tri)})
+    elif exp_key == 'exp4':
+        cx, cy, cz = TORUS_CENTER
+        inner = TORUS_R - TORUS_r
+        gens.append({'name': 'Central hole',
+                     'gt': np.flatnonzero(radial(pts, cx, cy) - inner <= features[0][0]),
+                     'inside': lambda q: radial(q, cx, cy) < inner})
+        gens.append({'name': 'Tube', 'gt': np.arange(len(pts)),
+                     'inside': lambda q: np.hypot(radial(q, cx, cy) - TORUS_R, q[:, 2] - cz) < TORUS_r})
+    return gens
 
 
 def death_cut(tau, m, dim, homology_dim=1):
@@ -111,24 +173,20 @@ def death_cut(tau, m, dim, homology_dim=1):
     return (tau / (2.0 * m) + np.sqrt(dim) / (2.0 * m)) / kappa
 
 
-def h1_deaths(points):
-    """Deaths finitos de H1 do diagrama original, em ordem decrescente."""
+def h1_features(points, pi_min=0.0):
+    """Pares (birth, death) finitos de H1 com persistência >= pi_min, por death decrescente."""
     persistence, _, _ = TDACalculator(points, MAX_EDGE_LENGTH, SPARSE).apply()
-    return sorted((d for dim, (b, d) in persistence
-                   if dim == 1 and np.isfinite(b) and np.isfinite(d)), reverse=True)
+    return sorted(((b, d) for dim, (b, d) in persistence
+                   if dim == 1 and np.isfinite(b) and np.isfinite(d) and d - b >= pi_min),
+                  key=lambda f: -f[1])
 
 
 def classify_group(group, pi_min=PI_MIN):
     """Mesma classificação de tda_app.classify_border (sem depender da UI)."""
     points = np.asarray(group['pts_data'])
-    death = None
-    if len(points) >= 4:
-        persistence, _, _ = TDACalculator(points, MAX_EDGE_LENGTH, SPARSE).apply()
-        death = max((d for dim, (b, d) in persistence
-                     if dim == 1 and np.isfinite(b) and np.isfinite(d) and d - b >= pi_min),
-                    default=None)
-    group['hole_death'] = death
-    group['kind'] = 'hole' if death is not None else 'NA'
+    group['h1'] = h1_features(points, pi_min) if len(points) >= 4 else []
+    group['hole_death'] = group['h1'][0][1] if group['h1'] else None
+    group['kind'] = 'hole' if group['h1'] else 'NA'
 
 
 def run_pipeline(points, params, is3D):
@@ -150,64 +208,103 @@ def run_pipeline(points, params, is3D):
 
 
 def recovered_indices(pts, holes):
-    """Índices dos pontos originais recuperados por cada cluster hole."""
+    """Índices dos pontos originais recuperados por cada cluster hole (inclui duplicatas)."""
     tree = cKDTree(pts)
     out = {}
     for k, group in holes:
-        if len(group['pts_data']) == 0:
-            out[k] = np.array([], dtype=int)
-            continue
-        _, idx = tree.query(group['pts_data'])
-        out[k] = np.unique(idx)
+        lists = tree.query_ball_point(group['pts_data'], r=1e-12)
+        out[k] = np.unique(np.concatenate([np.asarray(l, dtype=int) for l in lists]))
     return out
 
 
-def match_features(target_deaths, holes, tol=MATCH_TOL):
-    """Casa cada feature alvo com o cluster hole de death mais próximo (1-para-1)."""
-    pairs = []
-    for ti, target in enumerate(target_deaths):
-        for ci, (_, group) in enumerate(holes):
-            death = group['hole_death']
-            if death is None:
-                continue
-            rel = abs(death - target) / target
-            if rel <= tol:
-                pairs.append((rel, ti, ci))
-    pairs.sort()
-    used_t, used_c, matched = set(), set(), []
-    for rel, ti, ci in pairs:
-        if ti in used_t or ci in used_c:
+def locate_generators(gens, holes):
+    """
+    Associa a cada gerador o cluster cujas células de baixa coerência estão, em maioria,
+    dentro da sua região vazia (None se não houver). Não usa IoU nem death.
+    """
+    located = []
+    for gen in gens:
+        best, best_count = None, 0
+        for k, group in holes:
+            inside = gen['inside'](group['pts_inc'])
+            if inside.mean() > 0.5 and inside.sum() > best_count:
+                best, best_count = k, inside.sum()
+        located.append(best)
+    return located
+
+
+def feature_errors(gens, located, features, groups):
+    """
+    Erro relativo de death e de birth entre cada feature original e a feature do diagrama
+    do cluster localizado com death mais próximo. Entre geradores de mesmo nome, que têm
+    deaths equivalentes, a correspondência com as features é a de menor erro total.
+    O birth recalculado depende da densidade do subconjunto, por isso pode diferir do
+    original mesmo quando o death é preservado.
+    """
+    death_err = np.full(len(gens), np.nan)
+    birth_err = np.full(len(gens), np.nan)
+    for name in dict.fromkeys(g['name'] for g in gens):
+        members = [i for i, g in enumerate(gens) if g['name'] == name]
+        found = [i for i in members if located[i] is not None]
+        if not found:
             continue
-        used_t.add(ti)
-        used_c.add(ci)
-        matched.append((ti, ci, rel))
-    return matched
+        cost = np.array([[min(abs(d - features[t][1]) for _, d in groups[located[i]]['h1']) / features[t][1]
+                          for t in members] for i in found])
+        for r, c in zip(*linear_sum_assignment(cost)):
+            i, t = found[r], members[c]
+            b_orig, d_orig = features[t]
+            b_rec, d_rec = min(groups[located[i]]['h1'], key=lambda f: abs(f[1] - d_orig))
+            death_err[i] = abs(d_rec - d_orig) / d_orig
+            birth_err[i] = abs(b_rec - b_orig) / b_orig
+    return death_err, birth_err
 
 
-def point_metrics(idx_by_cluster, gt_sets):
-    """Precisão, recall e IoU de cada conjunto ground truth contra o melhor cluster."""
-    ious, precs, recs = [], [], []
-    for gt in gt_sets:
-        best = (0.0, 0.0, 0.0)
-        for idx in idx_by_cluster.values():
-            inter = np.intersect1d(idx, gt).size
-            union = np.union1d(idx, gt).size
-            iou = inter / union if union else 0.0
-            prec = inter / len(idx) if len(idx) else 0.0
-            rec = inter / len(gt) if len(gt) else 0.0
-            if iou > best[0]:
-                best = (iou, prec, rec)
-        ious.append(best[0])
-        precs.append(best[1])
-        recs.append(best[2])
-    return ious, precs, recs
+def generator_metrics(pts, gens, features, holes, idx_by_cluster):
+    """Uma linha de métricas por gerador (Tabela 1)."""
+    groups = dict(holes)
+    located = locate_generators(gens, holes)
+    errors, birth_errors = feature_errors(gens, located, features, groups)
+    rows = []
+    for gen, k, err, birth_err in zip(gens, located, errors, birth_errors):
+        idx = idx_by_cluster[k] if k is not None else np.array([], dtype=int)
+        inter = np.intersect1d(idx, gen['gt']).size
+        rows.append({
+            'generator': gen['name'],
+            'located': int(k is not None),
+            'matched': int(err <= MATCH_TOL),
+            'death_rel_err': float(err),
+            'birth_rel_err': float(birth_err),
+            'iou': inter / np.union1d(idx, gen['gt']).size,
+            'precision': inter / len(idx) if len(idx) else 0.0,
+            'recall': inter / len(gen['gt']),
+            'recovered_frac': len(idx) / len(pts) if k is not None else float('nan'),
+            'gt_frac': len(gen['gt']) / len(pts),
+            'extra_h1': len(groups[k]['h1']) - 1 if k is not None else float('nan'),
+        })
+    return rows
 
 
-def clustering_metrics(pts, idx_by_cluster, gt_labels):
+def partition_labels(pts, holes, idx_by_cluster):
+    """
+    Partição induzida pelos subconjuntos recuperados (-1 = não recuperado). Um ponto em
+    mais de um subconjunto fica com a região mais próxima, isto é, a de menor
+    ||p - c|| - R(c) entre suas células c; o resultado não depende da ordem dos clusters.
+    """
+    labels = np.full(len(pts), -1)
+    best = np.full(len(pts), np.inf)
+    for k, group in holes:
+        idx = idx_by_cluster[k]
+        diff = pts[idx][:, None, :] - group['pts_inc'][None, :, :]
+        excess = (np.linalg.norm(diff, axis=2) - group['radii']).min(axis=1)
+        closer = excess < best[idx]
+        labels[idx[closer]] = k
+        best[idx[closer]] = excess[closer]
+    return labels
+
+
+def clustering_metrics(pts, holes, idx_by_cluster, gt_labels):
     """ARI/NMI do agrupamento proposto e do DBSCAN contra os rótulos verdadeiros."""
-    pred = np.full(len(pts), -1)
-    for k, idx in idx_by_cluster.items():
-        pred[idx] = k
+    pred = partition_labels(pts, holes, idx_by_cluster)
     ari_prop = adjusted_rand_score(gt_labels, pred)
     nmi_prop = normalized_mutual_info_score(gt_labels, pred)
 
@@ -218,7 +315,7 @@ def clustering_metrics(pts, idx_by_cluster, gt_labels):
 
 
 def evaluate_once(exp_key, seed, n_points=None, params_override=None, verbose=False):
-    """Roda um experimento em uma semente e devolve o dicionário de métricas."""
+    """Roda um experimento em uma semente; devolve as métricas da execução e as de cada gerador."""
     cfg = EXPERIMENTS[exp_key]
     n_points = int(n_points or cfg['n_points'])
     params = {'m': cfg['m'], 'tau': cfg['tau'], 'lam': cfg['lam']}
@@ -228,14 +325,16 @@ def evaluate_once(exp_key, seed, n_points=None, params_override=None, verbose=Fa
 
     with quiet(not verbose):
         pts = build_dataset(exp_key, seed, n_points)
-        targets = h1_deaths(pts)[:cfg['n_targets']]
+        features = h1_features(pts)
         borders, t_border, t_class = run_pipeline(pts, params, is3D)
-        gt_sets = ground_truth_sets(exp_key, pts, params)
+        gens = ground_truth_generators(exp_key, pts, features)
         gt_labels = ground_truth_labels(exp_key, pts)
 
     holes = [(k, g) for k, g in borders.items() if g['kind'] == 'hole']
     idx_by_cluster = recovered_indices(pts, holes)
-    matched = match_features(targets, holes)
+    gen_rows = generator_metrics(pts, gens, features, holes, idx_by_cluster)
+    n_matched = sum(g['matched'] for g in gen_rows)
+    errors = [g['death_rel_err'] for g in gen_rows if g['located']]
 
     row = {
         'experiment': exp_key,
@@ -248,28 +347,25 @@ def evaluate_once(exp_key, seed, n_points=None, params_override=None, verbose=Fa
         'n_clusters': len(borders),
         'n_holes': len(holes),
         'n_NA': len(borders) - len(holes),
-        'n_targets': len(targets),
-        'n_matched': len(matched),
-        'match_rate': len(matched) / len(targets) if targets else float('nan'),
-        'mean_rel_err': float(np.mean([m[2] for m in matched])) if matched else float('nan'),
+        'n_targets': len(gens),
+        'n_matched': n_matched,
+        'match_rate': n_matched / len(gens),
+        'mean_rel_err': float(np.mean(errors)) if errors else float('nan'),
         'n_points_recovered': int(len(np.unique(np.concatenate(list(idx_by_cluster.values())))) if idx_by_cluster else 0),
         'time_border_s': t_border,
         'time_classify_s': t_class,
         'time_total_s': t_border + t_class,
     }
 
-    if gt_sets:
-        ious, precs, recs = point_metrics(idx_by_cluster, gt_sets)
-        row['mean_iou'] = float(np.mean(ious))
-        row['min_iou'] = float(np.min(ious))
-        row['mean_precision'] = float(np.mean(precs))
-        row['mean_recall'] = float(np.mean(recs))
-    else:
-        row['mean_iou'] = row['min_iou'] = row['mean_precision'] = row['mean_recall'] = float('nan')
+    scored = [g for g in gen_rows if g['gt_frac'] < 1.0]
+    row['mean_iou'] = float(np.mean([g['iou'] for g in scored]))
+    row['min_iou'] = float(np.min([g['iou'] for g in scored]))
+    row['mean_precision'] = float(np.mean([g['precision'] for g in scored]))
+    row['mean_recall'] = float(np.mean([g['recall'] for g in scored]))
 
     if gt_labels is not None:
         with quiet(not verbose):
-            ari_p, nmi_p, ari_d, nmi_d, eps = clustering_metrics(pts, idx_by_cluster, gt_labels)
+            ari_p, nmi_p, ari_d, nmi_d, eps = clustering_metrics(pts, holes, idx_by_cluster, gt_labels)
         row['ari_proposed'] = ari_p
         row['nmi_proposed'] = nmi_p
         row['ari_dbscan'] = ari_d
@@ -279,21 +375,43 @@ def evaluate_once(exp_key, seed, n_points=None, params_override=None, verbose=Fa
         row['ari_proposed'] = row['nmi_proposed'] = row['ari_dbscan'] = row['nmi_dbscan'] = float('nan')
         row['dbscan_eps'] = float('nan')
 
-    return row
+    keys = {k: row[k] for k in ('experiment', 'seed', 'n_points', 'm', 'tau', 'lam')}
+    return row, [{**keys, **g} for g in gen_rows]
 
 
 def run_seeds(exp_keys, seeds, n_points=None, verbose=False):
-    """Executa cada experimento em várias sementes."""
-    rows = []
+    """Executa cada experimento em várias sementes; devolve linhas por execução e por gerador."""
+    rows, gen_rows = [], []
     for exp_key in exp_keys:
         for seed in range(seeds):
             t0 = time.perf_counter()
-            row = evaluate_once(exp_key, seed, n_points=n_points, verbose=verbose)
+            row, gens = evaluate_once(exp_key, seed, n_points=n_points, verbose=verbose)
             rows.append(row)
+            gen_rows.extend(gens)
             print(f"[{exp_key}] seed={seed} clusters={row['n_clusters']} holes={row['n_holes']} "
                   f"matched={row['n_matched']}/{row['n_targets']} iou={row['mean_iou']:.3f} "
                   f"({time.perf_counter() - t0:.1f}s)", flush=True)
-    return rows
+    return rows, gen_rows
+
+
+def aggregate_generators(gen_rows):
+    """Média e desvio padrão das métricas por gerador (Tabela 1)."""
+    groups = {}
+    for row in gen_rows:
+        groups.setdefault((row['experiment'], row['generator']), []).append(row)
+
+    keys = ('located', 'matched', 'death_rel_err', 'birth_rel_err', 'iou', 'precision', 'recall',
+            'recovered_frac', 'gt_frac', 'extra_h1')
+    table = []
+    for (exp_key, name), rs in groups.items():
+        entry = {'experiment': exp_key, 'generator': name, 'instances': len(rs)}
+        for key in keys:
+            vals = np.array([r[key] for r in rs], dtype=float)
+            vals = vals[~np.isnan(vals)]
+            entry[key + '_mean'] = float(vals.mean()) if vals.size else float('nan')
+            entry[key + '_std'] = float(vals.std()) if vals.size else float('nan')
+        table.append(entry)
+    return table
 
 
 def aggregate(rows):
@@ -332,7 +450,7 @@ def run_sensitivity(exp_keys, seed=0, n_points=None, verbose=False):
             for value in values:
                 params = dict(base)
                 params[param] = value
-                row = evaluate_once(exp_key, seed, n_points=n_points, params_override=params, verbose=verbose)
+                row, _ = evaluate_once(exp_key, seed, n_points=n_points, params_override=params, verbose=verbose)
                 row['varied'] = param
                 row['value'] = value
                 rows.append(row)
@@ -348,7 +466,7 @@ def run_runtime(exp_keys, seed=0, verbose=False):
         cfg = EXPERIMENTS[exp_key]
         n_values = (1000, 2000, 5000, 10000) if cfg['dim'] == 2 else (1000, 2000, 5000)
         for n in n_values:
-            row = evaluate_once(exp_key, seed, n_points=n, verbose=verbose)
+            row, _ = evaluate_once(exp_key, seed, n_points=n, verbose=verbose)
             rows.append(row)
             print(f"[{exp_key}] N={n} border={row['time_border_s']:.2f}s "
                   f"classify={row['time_classify_s']:.2f}s total={row['time_total_s']:.2f}s", flush=True)
@@ -377,6 +495,23 @@ def _fmt(mean, std, digits=3):
     if isinstance(std, float) and np.isnan(std):
         return f'{mean:.{digits}f}'
     return f'{mean:.{digits}f} ± {std:.{digits}f}'
+
+
+def print_generators(table):
+    """Imprime a Tabela 1 (localização por gerador) em Markdown."""
+    print('\n## Tabela 1: localização por gerador (média ± desvio)\n')
+    print('| Exp | Gerador | n | Localizados | Casados | Erro death (%) | Erro birth (%) | IoU | Precision | Recall | '
+          'Recuperados (%) | Verdadeiros (%) | H1 extras |')
+    print('|---|---|---|---|---|---|---|---|---|---|---|---|---|')
+    for t in table:
+        def pct(key):
+            return _fmt(100 * t[key + '_mean'], 100 * t[key + '_std'], 1)
+        print(f"| {t['experiment']} | {t['generator']} | {t['instances']} | "
+              f"{t['located_mean']:.3f} | {t['matched_mean']:.3f} | {pct('death_rel_err')} | "
+              f"{pct('birth_rel_err')} | "
+              f"{_fmt(t['iou_mean'], t['iou_std'])} | {_fmt(t['precision_mean'], t['precision_std'])} | "
+              f"{_fmt(t['recall_mean'], t['recall_std'])} | {pct('recovered_frac')} | {pct('gt_frac')} | "
+              f"{_fmt(t['extra_h1_mean'], t['extra_h1_std'], 2)} |")
 
 
 def print_summary(summary):
@@ -430,11 +565,15 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
 
-    rows = run_seeds(args.experiments, args.seeds, n_points=args.n_points, verbose=args.verbose)
+    rows, gen_rows = run_seeds(args.experiments, args.seeds, n_points=args.n_points, verbose=args.verbose)
     write_csv(os.path.join(args.out, 'runs.csv'), rows)
     summary = aggregate(rows)
     write_csv(os.path.join(args.out, 'summary.csv'), summary)
     print_summary(summary)
+    write_csv(os.path.join(args.out, 'generators.csv'), gen_rows)
+    table = aggregate_generators(gen_rows)
+    write_csv(os.path.join(args.out, 'table1.csv'), table)
+    print_generators(table)
 
     if args.sensitivity:
         sens = run_sensitivity(args.experiments, seed=0, n_points=args.n_points, verbose=args.verbose)
